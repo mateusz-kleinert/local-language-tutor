@@ -7,6 +7,7 @@ from contextlib import nullcontext
 import pytest
 from rich.console import Console
 
+from helpers import make_profile
 from tutor import progress, services, ui
 from tutor.categories import BATCH, CATEGORIES, category_request, parse_categories
 from tutor.languages import LANGUAGES
@@ -22,7 +23,7 @@ def store(tmp_path):
 
 @pytest.fixture
 def anna(store):
-    return store.create_profile("Anna", "es", "pl", "A1")
+    return make_profile(store, "Anna")
 
 
 def talk(store, profile_id, learning="es"):
@@ -70,7 +71,7 @@ def test_was_used_well_with_an_elided_article():
 
 
 def test_words_are_learned_once_per_profile(store, anna):
-    ola = store.create_profile("Ola", "es", "pl", "A1")
+    ola = make_profile(store, "Ola")
     store.add_words(talk(store, anna.id), [Word("la cuenta", "rachunek", "asked")])
     store.add_words(
         talk(store, anna.id),
@@ -84,14 +85,14 @@ def test_words_are_learned_once_per_profile(store, anna):
 def test_deleting_a_profile_deletes_its_words(store, anna):
     store.add_words(talk(store, anna.id), [Word("fui", "poszedłem", "corrected")])
     store.delete_profile(anna)
-    ola = store.create_profile("Ola", "es", "pl", "A1")
+    ola = make_profile(store, "Ola")
     assert results(store, ola) == {}
 
 
 def test_words_from_before_the_vocabulary_are_learned_once(tmp_path):
     path = tmp_path / "history.db"
     store = Store(path)
-    anna = store.create_profile("Anna", "es", "pl", "A1")
+    anna = make_profile(store, "Anna")
     store.add_words(talk(store, anna.id), [Word("fui", "poszedłem", "corrected")])
     db = sqlite3.connect(path)
     db.execute("DROP TABLE vocabulary")
@@ -103,7 +104,7 @@ def test_words_from_before_the_vocabulary_are_learned_once(tmp_path):
 def test_words_are_learned_after_an_interrupted_first_start(tmp_path, monkeypatch):
     path = tmp_path / "history.db"
     store = Store(path)
-    anna = store.create_profile("Anna", "es", "pl", "A1")
+    anna = make_profile(store, "Anna")
     store.add_words(talk(store, anna.id), [Word("fui", "poszedłem", "corrected")])
     db = sqlite3.connect(path)
     db.execute("DROP TABLE vocabulary")
@@ -112,7 +113,7 @@ def test_words_are_learned_after_an_interrupted_first_start(tmp_path, monkeypatc
     def interrupt(*_):
         raise KeyboardInterrupt
 
-    for step in ("_allow_shared_names", "_learn_from_history"):
+    for step in ("_add_missing_columns", "_learn_from_history"):
         with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
             patch.setattr(Store, step, interrupt)
             Store(path)
@@ -124,7 +125,7 @@ def test_first_profile_learns_only_words_in_its_fluent_language(store):
     store.add_message(english, Message("tutor", "x"))
     store.add_words(english, [Word("la cuenta", "bill", "asked")])
     store.add_words(talk(store, None), [Word("el gato", "kot", "asked")])
-    anna = store.create_profile("Anna", "es", "pl", "A1")
+    anna = make_profile(store, "Anna")
     assert len(store.conversations(anna.id)) == 2
     store.add_words(english, [Word("la casa", "house", "asked")])  # It is continued
     store.learn_words(english, [Word("la mesa", "table")])
@@ -134,7 +135,7 @@ def test_first_profile_learns_only_words_in_its_fluent_language(store):
 
 def test_first_profile_learns_the_words_of_older_conversations(store):
     store.add_words(talk(store, None), [Word("la cuenta", "rachunek", "asked")])
-    anna = store.create_profile("Anna", "es", "pl", "A1")
+    anna = make_profile(store, "Anna")
     assert results(store, anna) == {"la cuenta": (0, 0)}
 
 
@@ -248,7 +249,7 @@ def test_new_words_are_sorted_during_the_conversation(store, anna, monkeypatch):
 
 
 def test_removed_words_are_forgotten_unless_listed_elsewhere(store, anna):
-    ola = store.create_profile("Ola", "es", "pl", "A1")
+    ola = make_profile(store, "Ola")
     first, second = talk(store, anna.id), talk(store, anna.id)
     y_un, bill = Word("y un", "i jeden", "asked"), Word("la cuenta", "rachunek", "asked")
     store.add_words(first, [y_un, bill])

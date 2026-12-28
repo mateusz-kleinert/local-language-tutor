@@ -132,6 +132,7 @@ def _menu_view(
     rows: int,
     notice: str,
     details: list[tuple[str, str]],
+    gaps: list[int],
 ) -> Group:
     first = max(0, min(selected - rows // 2, len(options) - rows))
     lines = [Text(notice + "\n", style="error")] if notice else []
@@ -146,6 +147,8 @@ def _menu_view(
     # Equal widths keep the options in one column when the block is centred.
     width = min(max(map(cell_len, options)), console.width - 6)
     for index, option in list(enumerate(options))[first : first + rows]:
+        if index in gaps:
+            lines.append(Text(" "))  # Align draws nothing for an empty text
         chosen = index == selected
         label = Text(option, no_wrap=True)
         label.truncate(width, overflow="ellipsis", pad=True)
@@ -169,18 +172,21 @@ def menu(
     notice: str = "",
     refresh=None,
     details: list[tuple[str, str]] = (),
+    gaps: list[int] = (),
 ) -> int | None:
     """Let the user pick an option on an empty screen. None means they went back.
 
     refresh is called several times a second. It returns new texts for the
     same options, or None if nothing changed. details are names and values to
-    show under the title.
+    show under the title. gaps are the options with an empty line above them, to
+    set groups apart. They are left out if the window is too low for them.
     """
 
     def view():
         above = len(details) + 1 if details else 0
         rows = max(3, min(MENU_ROWS, console.height - 6 - above))
-        block = _menu_view(title, options, selected, rows, notice, details)
+        fitting = gaps if len(options) + len(gaps) <= rows else ()
+        block = _menu_view(title, options, selected, rows, notice, details, fitting)
         return Align.center(block, vertical="middle", height=console.height)
 
     clear()

@@ -19,13 +19,15 @@ def describe_exercises(words: list[LearnedWord]) -> str:
 
 
 def statistics(store: Store, profile: Profile) -> list[tuple[str, str]]:
-    """Names and values to show on the profile page."""
+    """Of the current language: names and values to show on the profile page."""
     words = store.learned_words(profile.id, profile.learning)
     exercises = sum(word.correct + word.failed for word in words)
     results = f" · {describe_exercises(words)}" if exercises else ""
+    conversations = len(store.conversations(profile.id, profile.learning))
+    turns = store.count_student_turns(profile.id, profile.learning)
     return [
-        ("Conversations", str(len(store.conversations(profile.id)))),
-        ("Times you spoke", str(store.count_student_turns(profile.id))),
+        ("Conversations", str(conversations)),
+        ("Times you spoke", str(turns)),
         ("Words learned", str(len(words))),
         ("Word exercises", f"{exercises}{results}"),
     ]

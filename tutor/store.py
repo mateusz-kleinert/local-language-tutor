@@ -6,19 +6,25 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
+from .languages import LANGUAGES
 from .vocabulary import Gloss, LearnedWord, Word, is_same_word
 
 PROFILES = """
 CREATE TABLE IF NOT EXISTS profiles (
     id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    learning TEXT NOT NULL,
+    name TEXT NOT NULL UNIQUE,
     fluent TEXT NOT NULL,
-    level TEXT NOT NULL,
-    UNIQUE (name, learning, fluent)
+    learning TEXT NOT NULL DEFAULT ''
 );
 """
 SCHEMA = PROFILES + """
+CREATE TABLE IF NOT EXISTS profile_languages (
+    id INTEGER PRIMARY KEY,
+    profile_id INTEGER NOT NULL REFERENCES profiles(id),
+    learning TEXT NOT NULL,
+    level TEXT NOT NULL,
+    UNIQUE (profile_id, learning)
+);
 CREATE TABLE IF NOT EXISTS conversations (
     id INTEGER PRIMARY KEY,
     learning TEXT NOT NULL,
@@ -68,11 +74,13 @@ CREATE TABLE vocabulary (
 
 @dataclass(frozen=True)
 class Profile:
+    """One person, with the language they are learning now. See Store.levels()."""
+
     id: int
-    name: str
-    learning: str
-    fluent: str
-    level: str
+    name: str  # No two profiles have the same
+    fluent: str  # The native language. Never changes: words are translated into it
+    learning: str = ""  # Empty until the first language is chosen
+    level: str = ""  # In the language they are learning now
 
 
 @dataclass(frozen=True)
@@ -115,8 +123,8 @@ class Store:
         self._db = sqlite3.connect(path)
         self._db.executescript(SCHEMA)
         self._add_missing_columns()
-        self._allow_shared_names()
         self._add_vocabulary()
+        self._merge_profiles()
 
     def _add_missing_columns(self) -> None:
         """Bring a history from an earlier version up to date."""
@@ -139,25 +147,6 @@ class Store:
                             f"ALTER TABLE {table} ADD COLUMN {column} {kind}"
                         )
 
-    def _allow_shared_names(self) -> None:
-        """Rebuild the profiles of an earlier version, where names were unique."""
-        (sql,) = self._db.execute(
-            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'profiles'"
-        ).fetchone()
-        if "name TEXT NOT NULL UNIQUE" not in sql:
-            return
-        columns = "id, name, learning, fluent, level"
-        with self._db:
-            self._db.execute("BEGIN")  # Python does not start one for these statements
-            self._db.execute(
-                PROFILES.replace("IF NOT EXISTS profiles", "new_profiles")
-            )
-            self._db.execute(
-                f"INSERT INTO new_profiles ({columns}) SELECT {columns} FROM profiles"
-            )
-            self._db.execute("DROP TABLE profiles")
-            self._db.execute("ALTER TABLE new_profiles RENAME TO profiles")
-
     def _add_vocabulary(self) -> None:
         """Create the vocabulary, with the words saved before there was one.
 
@@ -170,66 +159,172 @@ class Store:
         with self._db:
             self._db.execute("BEGIN")  # Python does not start one for CREATE
             self._db.execute(VOCABULARY)
-            for profile in self.profiles():
+            for profile in self.profiles():  # Also reads those of an earlier version
                 self._learn_from_history(profile)
+
+    def _merge_profiles(self) -> None:
+        """Make one profile of those with the same name.
+
+        In earlier versions a profile had one language to learn, with its level.
+        Profiles with the same name but another native language stay apart, because
+        their words are translated into it. That language is added to their name.
+        """
+        columns = {row[1] for row in self._db.execute("PRAGMA table_info(profiles)")}
+        if "level" not in columns:
+            return
+        rows = self._db.execute(
+            "SELECT id, name, learning, fluent, level FROM profiles ORDER BY id"
+        ).fetchall()
+        last = self.get_setting("profile")
+        merged: dict[tuple[str, str], int] = {}  # Ids by name and native language
+        with self._db:
+            self._db.execute("BEGIN")  # Python does not start one for these statements
+            self._db.execute("DROP TABLE profiles")
+            self._db.execute(PROFILES)
+            for old_id, name, learning, fluent, level in rows:
+                profile_id = merged.setdefault((_name_key(name), fluent), old_id)
+                if profile_id == old_id:
+                    while self.name_taken(name):
+                        name += f" ({LANGUAGES[fluent].name})"
+                    self._db.execute(
+                        "INSERT INTO profiles (id, name, fluent, learning)"
+                        " VALUES (?, ?, ?, ?)",
+                        (profile_id, name, fluent, learning),
+                    )
+                for table in ("conversations", "vocabulary"):
+                    self._db.execute(
+                        f"UPDATE {table} SET profile_id = ? WHERE profile_id = ?",
+                        (profile_id, old_id),
+                    )
+                self._add_language(profile_id, learning, level)
+                if str(old_id) == last:
+                    self._db.execute(
+                        "UPDATE profiles SET learning = ? WHERE id = ?",
+                        (learning, profile_id),
+                    )
+                    self._db.execute(
+                        "UPDATE settings SET value = ? WHERE key = 'profile'",
+                        (str(profile_id),),
+                    )
+            for profile in self.profiles():
+                self._add_languages_from_history(profile)
+                for learning in self.levels(profile):
+                    self._merge_words(profile.id, learning)
+
+    def _merge_words(self, profile_id: int, learning: str) -> None:
+        """Join the results of words that are there twice. Needs a transaction."""
+        kept: list[LearnedWord] = []
+        for word in self.learned_words(profile_id, learning):
+            for same in kept:
+                if is_same_word(same.term, word.term, learning):
+                    self._db.execute(
+                        "UPDATE vocabulary SET correct = correct + ?, failed = failed + ?,"
+                        " category = CASE category WHEN '' THEN ? ELSE category END"
+                        " WHERE id = ?",
+                        (word.correct, word.failed, word.category, same.id),
+                    )
+                    self._db.execute("DELETE FROM vocabulary WHERE id = ?", (word.id,))
+                    break
+            else:
+                kept.append(word)
+
+    def _add_language(self, profile_id: int, learning: str, level: str) -> None:
+        """Does nothing if the profile has the language. Needs a transaction."""
+        self._db.execute(
+            "INSERT OR IGNORE INTO profile_languages (profile_id, learning, level)"
+            " VALUES (?, ?, ?)",
+            (profile_id, learning, level),
+        )
+
+    def _add_languages_from_history(self, profile: Profile) -> None:
+        """So that all its conversations can be reached. Needs a transaction.
+
+        The level is that of the last conversation that has one.
+        """
+        conversations = [conversation for conversation, _ in self.conversations(profile.id)]
+        for conversation in sorted(conversations, key=lambda c: not c.level):
+            if conversation.learning != profile.fluent:
+                self._add_language(
+                    profile.id, conversation.learning, conversation.level or "A1"
+                )
 
     def profiles(self) -> list[Profile]:
         rows = self._db.execute(
-            "SELECT id, name, learning, fluent, level FROM profiles ORDER BY id"
+            "SELECT p.id, p.name, p.fluent, p.learning, COALESCE(l.level, '')"
+            " FROM profiles p LEFT JOIN profile_languages l"
+            " ON l.profile_id = p.id AND l.learning = p.learning ORDER BY p.id"
         )
         return [Profile(*row) for row in rows]
 
-    def profile_exists(
-        self, name: str, learning: str, fluent: str, own: Profile | None = None
-    ) -> bool:
-        """Whether a profile other than the user's own has this name and languages."""
+    def profile(self, profile_id: int) -> Profile | None:
+        """The profile as it is now. None if it was deleted."""
+        return next((p for p in self.profiles() if p.id == profile_id), None)
+
+    def name_taken(self, name: str, own: Profile | None = None) -> bool:
+        """Whether a profile other than the user's own has this name."""
         return any(
             _name_key(profile.name) == _name_key(name)
-            and (profile.learning, profile.fluent) == (learning, fluent)
             for profile in self.profiles()
             if own is None or profile.id != own.id
         )
 
-    def create_profile(
-        self, name: str, learning: str, fluent: str, level: str
-    ) -> Profile:
-        """Also takes over the conversations from before profiles existed, if any."""
+    def create_profile(self, name: str, fluent: str) -> Profile:
+        """Also takes over the conversations from before profiles existed, if any.
+
+        Not those in its native language, which it cannot learn.
+        """
         with self._db:
             cursor = self._db.execute(
-                "INSERT INTO profiles (name, learning, fluent, level) VALUES (?, ?, ?, ?)",
-                (name, learning, fluent, level),
+                "INSERT INTO profiles (name, fluent) VALUES (?, ?)", (name, fluent)
             )
+            profile = Profile(cursor.lastrowid, name, fluent)
             self._db.execute(
-                "UPDATE conversations SET profile_id = ? WHERE profile_id IS NULL",
-                (cursor.lastrowid,),
+                "UPDATE conversations SET profile_id = ?"
+                " WHERE profile_id IS NULL AND learning != ?",
+                (profile.id, fluent),
             )
-            profile = Profile(cursor.lastrowid, name, learning, fluent, level)
             self._learn_from_history(profile)
+            self._add_languages_from_history(profile)
         return profile
 
-    def update_profile(self, profile: Profile, **changes: str) -> Profile:
-        """Conversations that already exist keep their languages and level."""
-        profile = replace(profile, **changes)
+    def rename_profile(self, profile: Profile, name: str) -> Profile:
         with self._db:
             self._db.execute(
-                "UPDATE profiles SET name = ?, learning = ?, fluent = ?, level = ?"
-                " WHERE id = ?",
-                (profile.name, profile.learning, profile.fluent, profile.level, profile.id),
+                "UPDATE profiles SET name = ? WHERE id = ?", (name, profile.id)
             )
-        return profile
+        return replace(profile, name=name)
 
-    def can_change_fluent(self, profile: Profile) -> bool:
-        """Not once there are words, whose translations are in that language.
+    def levels(self, profile: Profile) -> dict[str, str]:
+        """The languages the profile learns, in the order they were added."""
+        return dict(
+            self._db.execute(
+                "SELECT learning, level FROM profile_languages"
+                " WHERE profile_id = ? ORDER BY id",
+                (profile.id,),
+            )
+        )
 
-        Nor with conversations: they keep their languages and bring more words.
-        """
-        has_words = self._db.execute(
-            "SELECT 1 FROM vocabulary WHERE profile_id = ?", (profile.id,)
-        ).fetchone()
-        return not has_words and not self.conversations(profile.id)
+    def set_level(self, profile: Profile, learning: str, level: str) -> Profile:
+        """Add a language, or change its level. Existing conversations keep theirs."""
+        with self._db:
+            self._add_language(profile.id, learning, level)
+            self._db.execute(
+                "UPDATE profile_languages SET level = ?"
+                " WHERE profile_id = ? AND learning = ?",
+                (level, profile.id, learning),
+            )
+        return self.profile(profile.id)
+
+    def switch_language(self, profile: Profile, learning: str) -> Profile:
+        """Go on with one of the languages the profile learns."""
+        with self._db:
+            self._db.execute(
+                "UPDATE profiles SET learning = ? WHERE id = ?", (learning, profile.id)
+            )
+        return self.profile(profile.id)
 
     def delete_profile(self, profile: Profile) -> None:
-        """Delete a profile with all its conversations and words."""
+        """Delete a profile with all its languages, conversations and words."""
         with self._db:
             for table in ("messages", "words"):
                 self._db.execute(
@@ -237,12 +332,10 @@ class Store:
                     " (SELECT id FROM conversations WHERE profile_id = ?)",
                     (profile.id,),
                 )
-            self._db.execute(
-                "DELETE FROM conversations WHERE profile_id = ?", (profile.id,)
-            )
-            self._db.execute(
-                "DELETE FROM vocabulary WHERE profile_id = ?", (profile.id,)
-            )
+            for table in ("conversations", "vocabulary", "profile_languages"):
+                self._db.execute(
+                    f"DELETE FROM {table} WHERE profile_id = ?", (profile.id,)
+                )
             self._db.execute("DELETE FROM profiles WHERE id = ?", (profile.id,))
             # SQLite may give the id to the next profile, so do not leave it here.
             self._db.execute(
@@ -250,12 +343,12 @@ class Store:
                 (str(profile.id),),
             )
 
-    def active_profile(self) -> Profile | None:
+    def last_profile(self) -> Profile | None:
         """The profile that was chosen last, unless it was deleted."""
-        active = self.get_setting("profile")
-        return next((p for p in self.profiles() if str(p.id) == active), None)
+        last = self.get_setting("profile")
+        return next((p for p in self.profiles() if str(p.id) == last), None)
 
-    def set_active_profile(self, profile: Profile) -> None:
+    def set_last_profile(self, profile: Profile) -> None:
         self.set_setting("profile", str(profile.id))
 
     def create_conversation(
@@ -439,12 +532,12 @@ class Store:
                 f"UPDATE vocabulary SET {column} = {column} + 1 WHERE id = ?", (word.id,)
             )
 
-    def count_student_turns(self, profile_id: int) -> int:
+    def count_student_turns(self, profile_id: int, learning: str) -> int:
         return self._db.execute(
             "SELECT COUNT(*) FROM messages m"
             " JOIN conversations c ON c.id = m.conversation_id"
-            " WHERE c.profile_id = ? AND m.role = 'student'",
-            (profile_id,),
+            " WHERE c.profile_id = ? AND c.learning = ? AND m.role = 'student'",
+            (profile_id, learning),
         ).fetchone()[0]
 
     def words(self, conversation: Conversation) -> list[Word]:
@@ -456,18 +549,19 @@ class Store:
         return [Word(*row) for row in rows]
 
     def conversations(
-        self, profile_id: int | None = None
+        self, profile_id: int | None = None, learning: str | None = None
     ) -> list[tuple[Conversation, int]]:
         """A profile's conversations that have messages, most recently used first.
 
-        Without a profile, those that belong to none.
+        Without a profile, those that belong to none. Without a language, all.
         """
         rows = self._db.execute(
             "SELECT c.id, c.learning, c.fluent, c.topic, c.created_at,"
             " c.level, c.article, c.title, COUNT(*)"
             " FROM conversations c JOIN messages m ON m.conversation_id = c.id"
-            " WHERE c.profile_id IS ? GROUP BY c.id ORDER BY MAX(m.id) DESC",
-            (profile_id,),
+            " WHERE c.profile_id IS ? AND c.learning = COALESCE(?, c.learning)"
+            " GROUP BY c.id ORDER BY MAX(m.id) DESC",
+            (profile_id, learning),
         )
         return [(Conversation(*row[:8]), row[8]) for row in rows]
 

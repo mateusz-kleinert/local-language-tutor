@@ -101,23 +101,29 @@ while the containers are down, and they are then downloaded again.
 
 ## Use
 
-- **Profiles**: on the first start you create a profile with your name, the language
-  to learn, the language you are fluent in and your level. The app remembers the
-  profile and opens with it the next time. Each profile has its own history.
-  - **Profile** shows your statistics: conversations, how many times you spoke,
-    words learned, and how often you used those words correctly. There you can also
-    change the name or the level, or delete the profile together with its
-    conversations and words, after you confirm. Changes apply to new conversations.
-    The fluent language can be changed only before the first conversation, because
-    your words are translated into it. After that, create another profile.
+- **Profiles**: the app asks who is learning each time it starts. Each person has one
+  profile, and no two have the same name. A new profile asks for your name and your
+  native language. The native language cannot be changed later, because your words are
+  translated into it. Then you choose the first language to learn, and your level in it.
+  - **Switch language** chooses which of your languages to practise, or adds one. Each
+    has its own level, history, words and statistics.
+  - **Profile** shows your statistics in the current language: conversations, how many
+    times you spoke, words learned, and how often you used those words correctly. There
+    you can also change your name and your level in each language, or delete the profile
+    together with all its languages, conversations and words, after you confirm. A new
+    level applies to new conversations.
   - **Words by category**, on the profile page, lists the words you learned by
     subject, such as food or travel, each with its results. The LLM chooses the
     category; select a word to change it or to remove the word.
-  - **Switch profile** chooses another profile or creates one, for example for
-    another person or another language to learn. Profiles can share a name if their
-    languages differ, so "Anna" can learn both Spanish and German.
-  - Conversations from before profiles existed go to the first profile you create. Its
-    learned words include theirs only if they are translated into its fluent language.
+  - **Exit** in the menu, or **q**, goes back to the list of profiles, to choose
+    another one or create one. **Exit** or **q** there closes the app.
+  - In earlier versions, each language to learn needed its own profile. Profiles with
+    the same name and native language become one at the first start. If the native
+    languages differ, they stay apart and get the language in their name, such as
+    "Anna (English)".
+  - Conversations from before profiles existed go to the first profile you create, except
+    those in its native language. Its learned words include theirs only if they are
+    translated into its native language.
 - **New conversation** asks what to talk about:
   - **General conversation**: the tutor leads and picks the subjects.
   - **My own topic or situation**: type a topic, or a short description such as "you
@@ -137,8 +143,8 @@ while the containers are down, and they are then downloaded again.
   is not the expected one, the LLM decides whether it is right too. If it is wrong
   about that, or your speech was misheard, **c** counts the answer as correct.
 - The **level**, from A1 (beginner) to C2 (proficient), sets which words and grammar
-  the tutor uses and how long its replies are. It is part of your profile, and
-  stays the same within a conversation.
+  the tutor uses and how long its replies are. You have one for each
+  language, and it stays the same within a conversation.
 - **SPACE** starts recording, **SPACE** again stops it. You can speak either of
   your two languages, for example to ask what a word means.
 - While the tutor speaks, **SPACE** skips. On your turn, **r** replays and **q**
@@ -155,7 +161,7 @@ while the containers are down, and they are then downloaded again.
 - **Words to revise** are kept for each conversation: words you looked up, asked
   about or were corrected on. You see them when you leave the conversation, once the
   LLM has collected the last ones (**SPACE** skips that), and later with **s** in
-  History. There, **x** marks the selected word for removal, and **x** again keeps it. Marked words are removed when you close the page, also from
+  Conversation history. There, **x** marks the selected word for removal, and **x** again keeps it. Marked words are removed when you close the page, also from
   your learned words, unless another conversation still has them on its list.
 - **Learned words**: the useful words in the tutor's replies and all words to revise
   join the vocabulary of your profile, once each. The LLM picks the useful words in
@@ -163,11 +169,11 @@ while the containers are down, and they are then downloaded again.
   exercise for the learned words in it: correct if you used the word well, failed if
   the tutor had to correct it or its article. Only the saved form of a word counts, so
   "gatos" is not an exercise for "el gato". Questions about a word do not count.
-- Corrections and explanations are shown in yellow above the tutor's reply, in the
-  language you are fluent in, with examples in cyan italics. They are not read
+- Corrections and explanations are shown in yellow above the tutor's reply, in
+  your native language, with examples in cyan italics. They are not read
   aloud: only the reply is.
-- **History** shows past conversations and lets you continue them. Each has a short
-  title in the language you are fluent in, made by the LLM when you leave the
+- **Conversation history** shows past conversations and lets you continue them. Each
+  has a short title in your native language, made by the LLM when you leave the
   conversation. Conversations without one, for example from an earlier version, get
   it while the history is open.
 
@@ -187,7 +193,7 @@ explanations and dictionary entries will be wrong.
   `podman exec local-language-tutor-ollama ollama rm <model>`.
 - **Tutor's instructions:** `tutor/prompts.py`
 - **Levels:** `tutor/levels.py`
-- **Profiles:** `tutor/profiles.py`
+- **Profiles, and switching languages:** `tutor/profiles.py`
 - **Statistics and learned words:** `tutor/progress.py`
 - **Categories of words:** `tutor/categories.py`
 - **Exercises:** `tutor/exercises.py`, and their screens in `tutor/practice.py`

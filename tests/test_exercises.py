@@ -3,6 +3,7 @@ from dataclasses import replace
 
 import pytest
 
+from helpers import make_profile
 from tutor import practice, services, ui
 from tutor.exercises import ROUND, GapSentence, choose_words, compare, parse_check, parse_gap
 from tutor.languages import LANGUAGES
@@ -75,7 +76,7 @@ def test_worst_words_come_first():
 def round_of(tmp_path, monkeypatch):
     """Runs a round for one word with prepared answers. Returns (correct, failed)."""
     store = Store(tmp_path / "history.db")
-    anna = store.create_profile("Anna", "es", "pl", "A1")
+    anna = make_profile(store, "Anna")
     conversation = store.create_conversation("es", "pl", "", "A1", "", anna.id)
     store.add_words(conversation, [Word("la cuenta", "rachunek", "asked")])
 
@@ -159,7 +160,7 @@ def test_filling_the_gap(round_of, monkeypatch):
 
 def test_menus(tmp_path, monkeypatch):
     store = Store(tmp_path / "history.db")
-    anna = store.create_profile("Anna", "es", "pl", "A1")
+    anna = make_profile(store, "Anna")
     shown, answers, started = [], [None], []
 
     def menu(title, options, *args, **kwargs):
