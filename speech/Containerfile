@@ -1,0 +1,24 @@
+FROM docker.io/library/python:3.12-slim
+
+# CUDA libraries for CTranslate2. Large, so in a layer of their own.
+RUN pip install --no-cache-dir \
+    "nvidia-cublas-cu12==12.9.3.13" \
+    "nvidia-cudnn-cu12==9.29.0.40"
+
+# faster-whisper 1.2.1 does not work with av 19.
+RUN pip install --no-cache-dir \
+    "faster-whisper==1.2.1" \
+    "ctranslate2==4.9.4" \
+    "av==18.1.1" \
+    "onnxruntime==1.32.0" \
+    "piper-tts==1.9.2" \
+    "fastapi==0.168.4" \
+    "uvicorn==0.58.0"
+
+ENV LD_LIBRARY_PATH=/usr/lib/wsl/lib:/usr/local/lib/python3.12/site-packages/nvidia/cublas/lib:/usr/local/lib/python3.12/site-packages/nvidia/cudnn/lib \
+    HF_HOME=/models/huggingface \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+COPY server.py healthcheck.py ./
+CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8000"]
