@@ -90,8 +90,8 @@ def compare(given: str, accepted: list[str], language: Language) -> str | None:
 
 def _without_article(phrase: str, language: Language) -> str:
     """Empty if there is no article."""
-    first, _, rest = phrase.partition(" ")
-    return rest if first.lower() in articles(language.code) else ""
+    parts = re.match(r"(\w+)(?:\s+|['’]\s*)(.+)", phrase)  # Also "l'eau"
+    return parts[2] if parts and parts[1].lower() in articles(language.code) else ""
 
 
 def _pattern(phrase: str) -> re.Pattern:

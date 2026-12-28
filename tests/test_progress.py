@@ -8,7 +8,7 @@ import pytest
 from rich.console import Console
 
 from tutor import progress, services, ui
-from tutor.categories import CATEGORIES, category_request, parse_categories
+from tutor.categories import BATCH, CATEGORIES, category_request, parse_categories
 from tutor.languages import LANGUAGES
 from tutor.session import Session
 from tutor.store import Message, Store
@@ -49,10 +49,24 @@ def results(store, profile):
         ("ir a", "Llamo a Ana", "", None),
         ("...", "Hola", "", None),
         ("de nada", "No quiero nada", "", None),
+        ("la cuenta", "Quiero un cuenta", "Quiero una cuenta", False),
+        ("la cuenta", "Quiero cuenta", "Quiero una cuenta", False),
+        ("la cuenta", "Yo querer una cuenta", "Quiero una cuenta", True),
+        ("la cuenta", "Pago mi cuenta", "", True),
+        ("el banco, la orilla", "Voy al banco", "", True),
+        ("el banco, la orilla", "Estoy en el orilla", "Estoy en la orilla", False),
+        ("el banco, la orilla", "Voy al cine", "", None),
+        ("bueno, -a", "Voy a casa", "", None),
+        ("bueno, la", "La casa", "", None),
     ],
 )
 def test_was_used_well(term, said, corrected, result):
     assert was_used_well(term, said, corrected, "es") is result
+
+
+def test_was_used_well_with_an_elided_article():
+    assert was_used_well("l'eau", "Je bois de l'eau", "", "fr") is True
+    assert was_used_well("l'eau", "Je bois la eau", "Je bois l'eau", "fr") is False
 
 
 def test_words_are_learned_once_per_profile(store, anna):
@@ -86,6 +100,38 @@ def test_words_from_before_the_vocabulary_are_learned_once(tmp_path):
         assert results(Store(path), anna) == {"fui": (0, 1)}
 
 
+def test_words_are_learned_after_an_interrupted_first_start(tmp_path, monkeypatch):
+    path = tmp_path / "history.db"
+    store = Store(path)
+    anna = store.create_profile("Anna", "es", "pl", "A1")
+    store.add_words(talk(store, anna.id), [Word("fui", "poszedłem", "corrected")])
+    db = sqlite3.connect(path)
+    db.execute("DROP TABLE vocabulary")
+    db.close()
+
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    for step in ("_allow_shared_names", "_learn_from_history"):
+        with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+            patch.setattr(Store, step, interrupt)
+            Store(path)
+    assert results(Store(path), anna) == {"fui": (0, 1)}
+
+
+def test_first_profile_learns_only_words_in_its_fluent_language(store):
+    english = store.create_conversation("es", "en", "")
+    store.add_message(english, Message("tutor", "x"))
+    store.add_words(english, [Word("la cuenta", "bill", "asked")])
+    store.add_words(talk(store, None), [Word("el gato", "kot", "asked")])
+    anna = store.create_profile("Anna", "es", "pl", "A1")
+    assert len(store.conversations(anna.id)) == 2
+    store.add_words(english, [Word("la casa", "house", "asked")])  # It is continued
+    store.learn_words(english, [Word("la mesa", "table")])
+    assert results(store, anna) == {"el gato": (0, 0)}
+    assert [word.term for word in store.words(english)] == ["la cuenta", "la casa"]
+
+
 def test_first_profile_learns_the_words_of_older_conversations(store):
     store.add_words(talk(store, None), [Word("la cuenta", "rachunek", "asked")])
     anna = store.create_profile("Anna", "es", "pl", "A1")
@@ -97,15 +143,16 @@ def test_only_real_uses_are_exercises(store, anna):
     store.add_words(conversation, [Word("la cuenta", "rachunek", "asked")])
     session = Session(store, conversation, "")
 
-    def say(text, language="es", note="", corrected=""):
+    def say(text, language="es", note="", corrected="", asked=False):
         session.record_exercises(
             Message("student", text, language=language),
-            Message("tutor", "x", note, corrected=corrected),
+            Message("tutor", "x", note, corrected=corrected, asked=asked),
         )
 
     say("La cuenta, por favor")
     say("El cuenta", note="*la cuenta*", corrected="La cuenta")
     say("¿Qué es la cuenta?", note="To rachunek.")
+    say("Qué significar la cuenta", note="x", corrected="¿Qué significa la cuenta?", asked=True)
     say("la cuenta", language="pl")
     assert results(store, anna) == {"la cuenta": (1, 1)}
 
@@ -133,7 +180,7 @@ def test_category_request_and_answer(store, anna):
     assert messages[-1]["content"] == "1. el gato = kot"
     assert schema["properties"]["categories"]["maxItems"] == 1
     assert parse_categories('{"categories": ["Home"]}', 1) == ["Home"]
-    for bad in (["Home", "Home"], ["Unknown"], None):
+    for bad in (["Home", "Home"], ["Unknown"], [["Home"]], None):
         with pytest.raises(ValueError):
             parse_categories(json.dumps({"categories": bad}), 1)
 
@@ -155,6 +202,23 @@ def test_sorting_and_moving_a_word(store, anna, monkeypatch):
     assert shown[0][1] == "Home · 1 word · no exercises yet"
     assert shown[-1][1].startswith("Nature and weather")
     assert store.learned_words(anna.id, "es")[0].category == "Nature and weather"
+
+
+def test_words_that_cannot_be_sorted_do_not_stop_the_rest(store, anna, monkeypatch):
+    count = 2 * BATCH + 5
+    store.add_words(talk(store, anna.id), [Word(f"w{i}", "x", "asked") for i in range(count)])
+
+    def categorise(words, *_):
+        if words[0].term == "w0":
+            raise services.UnusableAnswer("unusable")
+        return ["Home"] * len(words)
+
+    monkeypatch.setattr(services, "warm_up", lambda: None)
+    monkeypatch.setattr(services, "categorise", categorise)
+    monkeypatch.setattr(ui, "show_centred", lambda text: None)
+    assert "unusable" in progress.sort_words(store, anna)
+    left = [w.term for w in store.learned_words(anna.id, "es") if not w.category]
+    assert left == [f"w{i}" for i in range(BATCH)]
 
 
 def test_words_stay_visible_when_sorting_fails(store, anna, monkeypatch):
@@ -261,6 +325,38 @@ def test_words_of_new_tutor_turns_are_learned(store, anna, monkeypatch):
     assert results(store, anna) == {"el gato": (0, 1), "la casa": (0, 0)}
     assert {word.category for word in store.learned_words(anna.id, "es")} == {"Home"}
     assert [word.term for word in store.words(conversation)] == ["el gato"]
+
+
+def test_translations_stop_while_the_llm_is_down(store, anna, monkeypatch):
+    asked, shown = [], []
+
+    def fail(text, *_):
+        asked.append(text)
+        raise services.ServiceError("not reachable")
+
+    monkeypatch.setattr(services, "gloss", fail)
+    conversation = talk(store, anna.id)
+    for number in range(15):
+        store.add_message(conversation, Message("tutor", str(number)))
+    store.set_setting("translate", "on")
+    session = Session(store, conversation, "")
+    session.display.say = lambda text, style: shown.append(text)
+
+    def run():
+        for _ in range(50):
+            session.tick()
+            time.sleep(0.002)
+
+    run()
+    assert (asked, len(shown)) == (["14"], 1)
+    monkeypatch.setattr(ui, "read_key", lambda timeout: "t")
+    session.key()  # Off
+    session.key()  # On: try again
+    run()
+    assert (asked[1:], len(shown)) == (["14"], 2)
+    session.add(Message("tutor", "new"))  # The LLM has answered
+    run()
+    assert asked[2:] == ["new"]
 
 
 def test_learned_words_can_be_removed(store, anna, monkeypatch):

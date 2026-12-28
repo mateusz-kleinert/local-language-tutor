@@ -1,6 +1,7 @@
 """The full-screen views: a conversation, the dictionary and what views share."""
 
 import threading
+import time
 from collections import deque
 
 from . import audio, services, ui
@@ -12,6 +13,7 @@ from .vocabulary import Word, is_same_word, was_used_well
 
 PROBLEMS = (services.ServiceError, audio.AudioError)
 RECENT_TURNS = 3  # Tutor turns whose words are in the side panel
+LEAVING_LIMIT = 120  # Seconds to wait for the LLM at the end of a conversation
 
 
 class Worker(threading.Thread):
@@ -54,6 +56,8 @@ class TitleMaker:
             try:
                 self._store.save_title(self._current, worker.result())
                 saved = True
+            except services.UnusableAnswer:
+                pass  # The other conversations may be easier to name
             except services.ServiceError:
                 self._waiting.clear()  # Try again when the history is next opened
         while not self._worker and self._waiting:
@@ -206,6 +210,7 @@ class Session(View):
         self._jobs = deque()  # (function, what to do with its result)
         self._job = None  # The running (worker, what to do with its result)
         self._tried = set()  # Messages whose translation was already requested
+        self._llm_failed = False  # Then no translations are requested for a while
         if store.get_setting("panel") == "on":
             self.display.panel = self.panel
         for message in self.messages:
@@ -237,6 +242,8 @@ class Session(View):
     def add(self, message: Message) -> None:
         self.store.add_message(self.conversation, message)
         self.messages.append(message)
+        if message.role == "tutor":
+            self._llm_failed = False  # It has just answered
         self.display.add(self.bubble(message))
 
     def key(self, timeout: float = 0.1) -> str | None:
@@ -252,6 +259,7 @@ class Session(View):
         else:
             return key
         self._tried.clear()
+        self._llm_failed = False
         self.display.draw()
         return None
 
@@ -265,9 +273,11 @@ class Session(View):
             try:
                 finish(worker.result())
             except PROBLEMS as error:
+                # The next message would only fail in the same way.
+                self._llm_failed = not isinstance(error, services.UnusableAnswer)
                 self.display.say(f"Words, translation, category or title missing: {error}", "error")
             self.display.draw()
-        if not self._job and not self._jobs:
+        if not self._job and not self._jobs and not self._llm_failed:
             self.request_gloss()
         if not self._job and self._jobs:
             function, finish = self._jobs.popleft()
@@ -305,7 +315,12 @@ class Session(View):
         self._jobs.append(
             (
                 lambda: services.find_issues(
-                    said.text, answer.corrected, answer.note, self.learning, self.fluent
+                    said.text,
+                    answer.corrected,
+                    answer.note,
+                    self.learning,
+                    self.fluent,
+                    answer.asked,
                 ),
                 self.save_words,
             )
@@ -344,7 +359,7 @@ class Session(View):
         """Count which learned words the learner has just used well or badly."""
         if said.language != self.learning.code:
             return
-        if answer.note and not answer.corrected:
+        if answer.asked or (answer.note and not answer.corrected):
             return  # A question about a word is not a use of it
         for word in self.store.vocabulary(self.conversation):
             success = was_used_well(
@@ -374,12 +389,20 @@ class Session(View):
             )
 
     def finish_work(self) -> None:
-        """Name the conversation and let the search for words end before leaving."""
+        """Name the conversation and let the search for words end before leaving.
+
+        What is not done when the user skips it, or in time, is given up.
+        """
         self.translate, self.display.panel = False, None  # Only new messages
-        self.display.status("Collecting your words and naming the conversation…")
+        self.display.status(
+            "Collecting your words and naming the conversation… SPACE skip"
+        )
         self.request_title()
-        while self._job or self._jobs:
-            ui.read_key(0.05)
+        ui.discard_keys()
+        deadline = time.monotonic() + LEAVING_LIMIT
+        while (self._job or self._jobs) and time.monotonic() < deadline:
+            if ui.read_key(0.05) in (" ", "q", "esc"):
+                return
             self.tick()
 
     # The conversation

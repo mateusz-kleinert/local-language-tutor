@@ -2,7 +2,7 @@
 
 import json
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 from .languages import Language, articles
 
@@ -24,8 +24,8 @@ asked about, at most four. If changed words are listed, cover each of them: a \
 word with a meaning of its own alone, but an article, preposition or similar \
 together with the word it belongs to, such as "la mesa". "word" is the correct {learning} form, one to four \
 words, never a whole sentence. "meaning" is the {fluent} translation of exactly that \
-form, as used here. Leave out everything the learner already said correctly. Use an empty list if there is \
-nothing worth revising."""
+form, as used here. Leave out everything the learner already said correctly, except a \
+word they asked about. Use an empty list if there is nothing worth revising."""
 
 
 @dataclass(frozen=True)
@@ -79,14 +79,25 @@ def _words_schema(limit: int) -> dict:
     }
 
 
-def _parse_words(answer: dict, reason: str = "") -> list[Word]:
+def _parse_object(content: str) -> dict:
+    """Raises ValueError if the answer is anything else."""
+    answer = json.loads(content)
+    if not isinstance(answer, dict):
+        raise ValueError("The answer is not an object")
+    return answer
+
+
+def _parse_words(answer: dict) -> list[Word]:
+    items = answer.get("words") or []
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        raise ValueError("The words are not a list of objects")
     words, seen = [], set()
-    for item in answer.get("words") or []:
+    for item in items:
         term = str(item.get("word") or "").strip(" .,;*")
         meaning = str(item.get("meaning") or "").strip(" .,;*")
         if term and meaning and term.lower() not in seen:
             seen.add(term.lower())
-            words.append(Word(term, meaning, reason))
+            words.append(Word(term, meaning))
     return words
 
 
@@ -118,24 +129,38 @@ def gloss_request(
 
 
 def parse_gloss(content: str, text: str) -> Gloss:
-    answer = json.loads(content)
-    translations = [
-        re.sub(r"^\d+\.\s*", "", str(item)).strip()
-        for item in answer.get("translations") or []
-    ]
-    if len(translations) != len(split_sentences(text)):
+    answer = _parse_object(content)
+    items = answer.get("translations")
+    if not isinstance(items, list) or len(items) != len(split_sentences(text)):
         raise ValueError("Sentences and translations do not match")
+    translations = [
+        # Only the sentence's own number, and not the start of one like "3.50"
+        re.sub(rf"^\s*{number}\.(?!\d)", "", str(item)).strip()
+        for number, item in enumerate(items, 1)
+    ]
     return Gloss(translations, _parse_words(answer))
 
 
 def issue_request(
-    said: str, corrected: str, note: str, learning: Language, fluent: Language
+    said: str,
+    corrected: str,
+    note: str,
+    learning: Language,
+    fluent: Language,
+    asked: bool = False,
 ) -> tuple[list[dict[str, str]], dict]:
+    """asked is whether the learner asked something about the language."""
     lines = [f"Learner said: {said}"]
     if corrected:
         lines.append(f"Correct version: {corrected}")
         lines.append(f"Changed words: {', '.join(changed_words(said, corrected))}")
     lines.append(f"Tutor's note: {note}")
+    if asked and corrected:
+        # Without this, small models list only the corrected words.
+        lines.append(
+            "The learner asked about a word. List that word too, although they said it"
+            " correctly."
+        )
     schema = {
         "type": "object",
         "properties": {"words": _words_schema(4)},
@@ -148,16 +173,23 @@ def issue_request(
     ], schema
 
 
+def _split(text: str) -> list[str]:
+    """The words in order. "l'eau" is two: the article and the noun."""
+    return re.findall(r"\w+", text.lower())
+
+
 def _tokens(text: str) -> set[str]:
-    return set(re.findall(r"\w+", text.lower()))
+    return set(_split(text))
 
 
 def is_same_word(one: str, other: str, learning: str) -> bool:
-    """Also true if only one of them has an article, as in "la cuenta".
+    """Also true if only one of them has an article, as in "la cuenta" or "l'eau".
 
     learning is the code of the language of both.
     """
-    short, long = sorted((one.lower().split(), other.lower().split()), key=len)
+    short, long = sorted((_split(one), _split(other)), key=len)
+    if not short:
+        return one == other
     extra = long[: len(long) - len(short)]
     return long[len(extra) :] == short and (
         not extra or (len(extra) == 1 and extra[0] in articles(learning))
@@ -169,6 +201,21 @@ def _contains(text: list[str], phrase: list[str]) -> bool:
     return any(text[i : i + size] == phrase for i in range(len(text) - size + 1))
 
 
+def _translations(term: str, learning: str) -> list[list[str]]:
+    """The words of each part of a term such as "el banco, la orilla"."""
+    parts = re.split(r"[,;]", term)
+    if len(parts) == 1:
+        return [_split(term)]
+    # A lone ending or article, as in "bueno, -a", is not a word to look for.
+    phrases = [_split(part) for part in parts if not part.strip().startswith("-")]
+    return [
+        phrase
+        for phrase in phrases
+        if len(phrase) > 1
+        or (phrase and len(phrase[0]) > 1 and phrase[0] not in articles(learning))
+    ]
+
+
 def was_used_well(
     term: str, said: str, corrected: str, learning: str
 ) -> bool | None:
@@ -176,16 +223,30 @@ def was_used_well(
 
     corrected is what the learner should have said, or empty if that was right.
     """
-    said_words = re.findall(r"\w+", said.lower())
-    right_words = re.findall(r"\w+", corrected.lower()) or said_words
-    phrase = re.findall(r"\w+", term.lower())
-    forms = [phrase]
-    if len(phrase) == 2 and phrase[0] in articles(learning):
-        forms.append(phrase[1:])  # "la cuenta" is also practised in "una cuenta"
-    for form in forms:
-        if form and _contains(right_words, form):
-            return _contains(said_words, form)
-    return None
+    said_words = _split(said)
+    right_words = _split(corrected) or said_words
+    results = [
+        _was_phrase_used_well(phrase, said_words, right_words, articles(learning))
+        for phrase in _translations(term, learning)
+    ]
+    used = [result for result in results if result is not None]
+    return all(used) if used else None
+
+
+def _was_phrase_used_well(
+    phrase: list[str], said: list[str], right: list[str], known: list[str]
+) -> bool | None:
+    if phrase and _contains(right, phrase):
+        return _contains(said, phrase)
+    if len(phrase) != 2 or phrase[0] not in known or phrase[1] not in right:
+        return None
+    # "la cuenta" is also practised in "una cuenta", but not in "un cuenta".
+    noun = phrase[1]
+
+    def used_articles(words):
+        return {a for a, word in zip(words, words[1:]) if word == noun and a in known}
+
+    return noun in said and used_articles(right) <= used_articles(said)
 
 
 def changed_words(said: str, corrected: str) -> list[str]:
@@ -200,14 +261,16 @@ def changed_words(said: str, corrected: str) -> list[str]:
     return changed
 
 
-def parse_issues(content: str, said: str, corrected: str, note: str) -> list[Word]:
+def parse_issues(
+    content: str, said: str, corrected: str, note: str, asked: bool = False
+) -> list[Word]:
     """Only words that the correction changed, or that the tutor explained."""
-    if corrected:
-        relevant, reason = _tokens(corrected) - _tokens(said), "corrected"
-    else:
-        relevant, reason = _tokens(note), "asked"
-    return [
-        word
-        for word in _parse_words(json.loads(content), reason)
-        if _tokens(word.term) & relevant and len(word.term.split()) <= 5
-    ]
+    changed = _tokens(corrected) - _tokens(said)
+    explained = _tokens(note) if asked or not corrected else set()
+    words = []
+    for word in _parse_words(_parse_object(content)):
+        tokens = _tokens(word.term)
+        if len(word.term.split()) > 5 or not tokens & (changed | explained):
+            continue
+        words.append(replace(word, reason="corrected" if tokens & changed else "asked"))
+    return words

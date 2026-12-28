@@ -116,7 +116,8 @@ while the containers are down, and they are then downloaded again.
   - **Switch profile** chooses another profile or creates one, for example for
     another person or another language to learn. Profiles can share a name if their
     languages differ, so "Anna" can learn both Spanish and German.
-  - Conversations from before profiles existed go to the first profile you create.
+  - Conversations from before profiles existed go to the first profile you create. Its
+    learned words include theirs only if they are translated into its fluent language.
 - **New conversation** asks what to talk about:
   - **General conversation**: the tutor leads and picks the subjects.
   - **My own topic or situation**: type a topic, or a short description such as "you
@@ -152,16 +153,16 @@ while the containers are down, and they are then downloaded again.
   remembered.
 - **↑ ↓** and **Page Up / Page Down** scroll the conversation.
 - **Words to revise** are kept for each conversation: words you looked up, asked
-  about or were corrected on. You see them when you leave the conversation, and
-  later with **s** in History. There, **x** marks the selected word for removal, and
-  **x** again keeps it. Marked words are removed when you close the page, also from
+  about or were corrected on. You see them when you leave the conversation, once the
+  LLM has collected the last ones (**SPACE** skips that), and later with **s** in
+  History. There, **x** marks the selected word for removal, and **x** again keeps it. Marked words are removed when you close the page, also from
   your learned words, unless another conversation still has them on its list.
 - **Learned words**: the useful words in the tutor's replies and all words to revise
   join the vocabulary of your profile, once each. The LLM picks the useful words in
   the background, also while the word list is closed. Every sentence you say in the language you are learning is then an
   exercise for the learned words in it: correct if you used the word well, failed if
-  the tutor had to correct it. Only the saved form of a word counts, so "gatos" is
-  not an exercise for "el gato". Questions about a word do not count.
+  the tutor had to correct it or its article. Only the saved form of a word counts, so
+  "gatos" is not an exercise for "el gato". Questions about a word do not count.
 - Corrections and explanations are shown in yellow above the tutor's reply, in the
   language you are fluent in, with examples in cyan italics. They are not read
   aloud: only the reply is.
@@ -179,8 +180,10 @@ explanations and dictionary entries will be wrong.
 
 ## Change something
 
-- **Models and ports:** edit `.env`, then run `podman-compose up -d`. The previous
-  model stays on disk. Remove an LLM with
+- **Models and ports:** edit `.env`, then run `podman-compose up -d`. Do not also set
+  them in your shell: the tutor and podman-compose 1.0.6 prefer `.env`, but newer
+  versions of podman-compose prefer the shell. The previous model stays on disk.
+  Remove an LLM with
   `podman exec local-language-tutor-ollama ollama rm <model>`.
 - **Tutor's instructions:** `tutor/prompts.py`
 - **Levels:** `tutor/levels.py`

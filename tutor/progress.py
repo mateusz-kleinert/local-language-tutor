@@ -42,15 +42,21 @@ def sort_words(store: Store, profile: Profile) -> str:
         return ""
     ui.show_centred("Sorting your words into categories…")
     learning, fluent = LANGUAGES[profile.learning], LANGUAGES[profile.fluent]
+    problem = ""
     try:
         services.warm_up()
         for start in range(0, len(words), BATCH):
             batch = words[start : start + BATCH]
-            for word, category in zip(batch, services.categorise(batch, learning, fluent)):
+            try:
+                categories = services.categorise(batch, learning, fluent)
+            except services.UnusableAnswer as error:
+                problem = f"Some words are not sorted yet: {error}"
+                continue  # The other words may be easier
+            for word, category in zip(batch, categories):
                 store.set_category(word, category)
     except services.ServiceError as error:
-        return f"Some words are not sorted yet: {error}"
-    return ""
+        problem = f"Some words are not sorted yet: {error}"
+    return problem
 
 
 def choose_group(

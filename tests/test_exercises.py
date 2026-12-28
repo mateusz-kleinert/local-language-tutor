@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -45,6 +46,12 @@ def test_gap():
     assert gap("Voy al banco.", "orilla, banco").question == "Voy al _____."
 
 
+def test_gap_with_an_elided_article():
+    content = json.dumps({"sentence": "Je bois une eau froide.", "translation": "x"})
+    made = parse_gap(content, LearnedWord(1, "l'eau", "woda"), LANGUAGES["fr"])
+    assert made.question == "Je bois une _____ froide."
+
+
 @pytest.mark.parametrize("sentence", ["Tengo cuentas.", "La cuenta.", ""])
 def test_unusable_gap(sentence):
     with pytest.raises(ValueError):
@@ -72,7 +79,9 @@ def round_of(tmp_path, monkeypatch):
     conversation = store.create_conversation("es", "pl", "", "A1", "", anna.id)
     store.add_words(conversation, [Word("la cuenta", "rachunek", "asked")])
 
-    def run(kind, keys=(), typed=(), heard=(), into_learning=True, verdict=False):
+    def run(
+        kind, keys=(), typed=(), heard=(), into_learning=True, verdict=False, term="la cuenta"
+    ):
         keys, typed, heard = list(keys), list(typed), list(heard)
 
         class Fake(practice.Practice):
@@ -106,7 +115,7 @@ def round_of(tmp_path, monkeypatch):
 
         monkeypatch.setattr(ui, "Display", Screen)
         monkeypatch.setattr(services, "check_answer", lambda *_: (verdict, "why"))
-        words = store.learned_words(anna.id, "es")
+        words = [replace(w, term=term) for w in store.learned_words(anna.id, "es")]
         Fake(store, anna, "", kind, into_learning, words).run()
         (word,) = store.learned_words(anna.id, "es")
         return word.correct, word.failed
@@ -135,11 +144,17 @@ def test_filling_the_gap(round_of, monkeypatch):
     assert round_of(practice.GAP, keys=["t"], typed=["la cuenta"]) == (1, 0)
     assert round_of(practice.GAP, keys=[" "], heard=["La cuenta, por favor."]) == (2, 0)
 
+    # Another meaning of the word is left to the LLM
+    made = GapSentence("Voy al banco a sacar dinero.", "banco", "Idę do banku.")
+    several = {"keys": ["t"], "term": "el banco, la orilla"}
+    assert round_of(practice.GAP, typed=["orilla"], **several) == (2, 1)
+    assert round_of(practice.GAP, typed=["el banco"], **several) == (3, 1)
+
     def fail(*_):
         raise services.UnusableAnswer("x")
 
     monkeypatch.setattr(services, "make_gap", fail)
-    assert round_of(practice.GAP) == (2, 0)  # Skipped, not failed
+    assert round_of(practice.GAP) == (3, 1)  # Skipped, not failed
 
 
 def test_menus(tmp_path, monkeypatch):

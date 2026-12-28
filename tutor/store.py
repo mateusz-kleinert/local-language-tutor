@@ -49,7 +49,10 @@ CREATE TABLE IF NOT EXISTS words (
     reason TEXT NOT NULL,
     UNIQUE (conversation_id, term)
 );
-CREATE TABLE IF NOT EXISTS vocabulary (
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+VOCABULARY = """
+CREATE TABLE vocabulary (
     id INTEGER PRIMARY KEY,
     profile_id INTEGER NOT NULL REFERENCES profiles(id),
     learning TEXT NOT NULL,
@@ -60,7 +63,6 @@ CREATE TABLE IF NOT EXISTS vocabulary (
     failed INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 
@@ -93,6 +95,8 @@ class Message:
     language: str = ""  # Set for the student, who may use either language
     corrected: str = ""  # What the student should have said, if not that
     gloss: Gloss | None = None  # Made later, and only when it is wanted
+    # Whether the tutor answers a question about the language. Not stored
+    asked: bool = field(default=False, compare=False)
     id: int | None = field(default=None, compare=False)
 
 
@@ -109,16 +113,10 @@ class Store:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(path)
-        has_vocabulary = self._db.execute(
-            "SELECT 1 FROM sqlite_master WHERE name = 'vocabulary'"
-        ).fetchone()
         self._db.executescript(SCHEMA)
         self._add_missing_columns()
         self._allow_shared_names()
-        if not has_vocabulary:
-            with self._db:
-                for profile in self.profiles():
-                    self._learn_from_history(profile.id)
+        self._add_vocabulary()
 
     def _add_missing_columns(self) -> None:
         """Bring a history from an earlier version up to date."""
@@ -160,6 +158,21 @@ class Store:
             self._db.execute("DROP TABLE profiles")
             self._db.execute("ALTER TABLE new_profiles RENAME TO profiles")
 
+    def _add_vocabulary(self) -> None:
+        """Create the vocabulary, with the words saved before there was one.
+
+        Both in one transaction: if it is interrupted, the next start does it again.
+        """
+        if self._db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'vocabulary'"
+        ).fetchone():
+            return
+        with self._db:
+            self._db.execute("BEGIN")  # Python does not start one for CREATE
+            self._db.execute(VOCABULARY)
+            for profile in self.profiles():
+                self._learn_from_history(profile)
+
     def profiles(self) -> list[Profile]:
         rows = self._db.execute(
             "SELECT id, name, learning, fluent, level FROM profiles ORDER BY id"
@@ -190,8 +203,9 @@ class Store:
                 "UPDATE conversations SET profile_id = ? WHERE profile_id IS NULL",
                 (cursor.lastrowid,),
             )
-            self._learn_from_history(cursor.lastrowid)
-        return Profile(cursor.lastrowid, name, learning, fluent, level)
+            profile = Profile(cursor.lastrowid, name, learning, fluent, level)
+            self._learn_from_history(profile)
+        return profile
 
     def update_profile(self, profile: Profile, **changes: str) -> Profile:
         """Conversations that already exist keep their languages and level."""
@@ -300,7 +314,7 @@ class Store:
     def add_words(self, conversation: Conversation, words: list[Word]) -> None:
         """Words already on the conversation's list keep their first entry.
 
-        The profile, if there is one, learns the words too.
+        The profile, if there is one, learns the words too: see learn_words().
         """
         with self._db:
             self._db.executemany(
@@ -311,7 +325,11 @@ class Store:
             self._learn_in(conversation, words)
 
     def learn_words(self, conversation: Conversation, words: list[Word]) -> None:
-        """Add words to the profile's vocabulary only, not to the list to revise."""
+        """Add words to the profile's vocabulary only, not to the list to revise.
+
+        Not if they are translated into another language than the profile's: it may
+        have taken over such conversations from before profiles existed.
+        """
         with self._db:
             self._learn_in(conversation, words)
 
@@ -354,10 +372,11 @@ class Store:
         return row[0] if row else None
 
     def _learn_in(self, conversation: Conversation, words: list[Word]) -> None:
-        """Does nothing without a profile. Needs a transaction."""
+        """Only for a profile with the same fluent language. Needs a transaction."""
         profile_id = self._owner(conversation)
-        if profile_id is not None:
-            self._learn(profile_id, conversation.learning, words)
+        for profile in self.profiles():
+            if (profile.id, profile.fluent) == (profile_id, conversation.fluent):
+                self._learn(profile.id, conversation.learning, words)
 
     def _learn(self, profile_id: int, learning: str, words: list[Word]) -> None:
         """Add the words that are new to a profile. Needs a transaction."""
@@ -380,16 +399,16 @@ class Store:
                 ),
             )
 
-    def _learn_from_history(self, profile_id: int) -> None:
-        """Words saved before there was a vocabulary. Needs a transaction."""
+    def _learn_from_history(self, profile: Profile) -> None:
+        """Words saved before the profile or the vocabulary. Needs a transaction."""
         rows = self._db.execute(
             "SELECT c.learning, w.term, w.translation, w.reason"
             " FROM words w JOIN conversations c ON c.id = w.conversation_id"
-            " WHERE c.profile_id = ? ORDER BY w.id",
-            (profile_id,),
+            " WHERE c.profile_id = ? AND c.fluent = ? ORDER BY w.id",
+            (profile.id, profile.fluent),
         ).fetchall()
         for learning, *word in rows:
-            self._learn(profile_id, learning, [Word(*word)])
+            self._learn(profile.id, learning, [Word(*word)])
 
     def learned_words(self, profile_id: int, learning: str) -> list[LearnedWord]:
         """A profile's vocabulary in one language, oldest first."""

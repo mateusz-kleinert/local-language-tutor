@@ -186,11 +186,18 @@ def make_title(
 
 
 def find_issues(
-    said: str, corrected: str, note: str, learning: Language, fluent: Language
+    said: str,
+    corrected: str,
+    note: str,
+    learning: Language,
+    fluent: Language,
+    asked: bool = False,
 ) -> list[Word]:
     """The words that the learner got wrong or asked about."""
-    messages, schema = issue_request(said, corrected, note, learning, fluent)
-    return _chat(messages, schema, 0.1, lambda c: parse_issues(c, said, corrected, note))
+    messages, schema = issue_request(said, corrected, note, learning, fluent, asked)
+    return _chat(
+        messages, schema, 0.1, lambda c: parse_issues(c, said, corrected, note, asked)
+    )
 
 
 def categorise(

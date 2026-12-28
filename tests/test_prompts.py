@@ -102,6 +102,15 @@ def test_correct_question_about_the_language_keeps_its_answer():
     content["asked_about_language"] = True
     message = parse_answer(json.dumps(content), ES, PL, said("qué significa cuenta"))
     assert (message.corrected, message.note) == ("", "*Cuenta* to rachunek.")
+    assert message.asked
+
+
+def test_question_with_a_mistake_is_still_a_question():
+    content = json.loads(answer("¿Qué significa cuenta?", "*Cuenta* to rachunek."))
+    assert not parse_answer(json.dumps(content), ES, PL, said("qué significar cuenta")).asked
+    content["asked_about_language"] = True
+    message = parse_answer(json.dumps(content), ES, PL, said("qué significar cuenta"))
+    assert message.corrected and message.asked
 
 
 def test_question_in_the_fluent_language_keeps_its_answer():

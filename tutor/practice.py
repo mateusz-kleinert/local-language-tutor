@@ -103,7 +103,8 @@ class Practice(View):
                 (gap.translation, "translation"),
             ]
             expected, solution = gap.answer, gap.sentence
-            accepted = [gap.answer, gap.sentence, *variants(word.term)]
+            # Not the word's other translations: they may not fit this sentence.
+            accepted = [gap.answer, gap.sentence]
             spoken = gap.sentence
         else:
             into_learning = self.target is self.learning

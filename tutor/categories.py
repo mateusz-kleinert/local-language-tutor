@@ -74,6 +74,7 @@ def parse_categories(content: str, count: int) -> list[str]:
     categories = answer.get("categories")
     if not isinstance(categories, list) or len(categories) != count:
         raise ValueError("Words and categories do not match")
-    if any(category not in CATEGORIES for category in categories):
+    known = list(CATEGORIES)  # A list can also be searched for what is not a string
+    if any(category not in known for category in categories):
         raise ValueError("Unknown category")
     return categories

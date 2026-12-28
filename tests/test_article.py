@@ -32,6 +32,59 @@ def test_page_without_an_article(page):
         extract(page, "https://example.com")
 
 
+POLISH = "Zażółć gęślą jaźń: ważne spółki i łąki są piękne, mówi leśniczy. "
+POLISH_PAGE = f"""<html><head>META<title>Ważne</title></head><body><article>
+<p>{POLISH * 4}</p><p>{POLISH * 3}</p></article></body></html>"""
+
+
+@pytest.mark.parametrize(
+    "encoding, header, meta",
+    [
+        ("utf-8", "text/html; charset=iso-8859-1", b""),  # The server is wrong
+        ("iso-8859-2", "text/html; charset=ISO-8859-2", b""),
+        ("iso-8859-2", "text/html", b"<meta http-equiv='Content-Type'"
+         b" content='text/html; charset=iso-8859-2'>"),
+        ("cp1250", "text/html; charset=windows-1250", b""),
+    ],
+)
+def test_letters_survive_in_any_declared_encoding(monkeypatch, encoding, header, meta):
+    page = POLISH_PAGE.encode(encoding).replace(b"META", meta)
+    answer_with(
+        monkeypatch,
+        lambda request: httpx.Response(200, content=page, headers={"Content-Type": header}),
+    )
+    found = read_article("example.com")
+    assert found.title == "Ważne"
+    assert POLISH.strip() in found.text
+
+
+@pytest.mark.parametrize("charset, meta", [("utf-8", ""), ("", "<meta charset=utf-8>")])
+def test_one_invalid_byte_does_not_garble_the_page(charset, meta):
+    text = "La región está lejos. El niño preguntó por qué la canción terminó así. "
+    page = f"<html><head>{meta}</head><body><article><p>{text * 4}</p></article>".encode()
+    page += b"<footer>\xff</footer></body></html>"
+    assert text.strip() in extract(page, "https://example.com", charset).text
+
+
+@pytest.mark.parametrize("charset", ["", "no-such-encoding", "base64"])
+def test_page_without_a_usable_encoding_is_still_read(charset):
+    page = PAGE.replace(b"Copyright", b"\xa9")
+    assert "carry pollen" in extract(page, "https://example.com", charset).text
+
+
+@pytest.mark.parametrize(
+    "proxy, problem",
+    [("socks5://127.0.0.1:1", "could not be opened"), ("socks://127.0.0.1:1", "proxy")],
+)
+def test_socks_proxy_in_the_environment(monkeypatch, proxy, problem):
+    for name in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
+    monkeypatch.setenv("ALL_PROXY", proxy)
+    with pytest.raises(ArticleError, match=problem):
+        read_article("https://example.com")
+
+
 def test_https_is_added(monkeypatch):
     seen = []
 

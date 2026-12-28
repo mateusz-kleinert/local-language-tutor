@@ -87,6 +87,20 @@ def test_history_works_without_the_llm(tmp_path, monkeypatch):
     assert set(titles(store).values()) == {""}
 
 
+def test_conversation_that_cannot_be_named_does_not_stop_the_rest(tmp_path, monkeypatch):
+    store = Store(tmp_path / "history.db")
+    first, second, newest = (talk(store, "tutor", "student") for _ in range(3))
+
+    def make_title(conversation, *_):
+        if conversation.id == newest.id:
+            raise services.UnusableAnswer("x")
+        return "New"
+
+    monkeypatch.setattr(services, "make_title", make_title)
+    poll_until_done(TitleMaker(store, [c for c, _ in store.conversations()]))
+    assert titles(store) == {first.id: "New", second.id: "New", newest.id: ""}
+
+
 def test_title_is_made_on_leaving_only_if_the_learner_spoke(tmp_path, monkeypatch):
     store = Store(tmp_path / "history.db")
     session = Session(store, talk(store, "tutor", "student", "tutor"), "")

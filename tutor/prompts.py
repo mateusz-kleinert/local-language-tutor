@@ -169,6 +169,7 @@ def parse_answer(
     reply = str(answer.get(reply_key) or "").replace("*", "").strip()
     note = str(answer.get(note_key) or "").strip()
     corrected = str(answer.get("corrected") or "").replace("*", "").strip()
+    asked = student is not None and answer.get("asked_about_language") is True
     if not reply:
         raise ValueError("The answer has no reply")
     if student is None:
@@ -178,12 +179,12 @@ def parse_answer(
     elif corrected:
         if _words(corrected) == _words(student.text):
             corrected = ""
-            if answer.get("asked_about_language") is not True:
+            if not asked:
                 note = ""  # Small models like to comment on correct sentences
         elif not set(_words(corrected)) <= set(_words(note)):
             # Always show the whole corrected sentence, then the explanation.
             note = f"*{corrected}* {note}".strip()
-    return Message("tutor", reply, note, corrected=corrected)
+    return Message("tutor", reply, note, corrected=corrected, asked=asked)
 
 
 def split_note(note: str) -> list[tuple[str, bool]]:
