@@ -1,9 +1,11 @@
 """Conversation history in SQLite."""
 
 import sqlite3
+import threading
 import unicodedata
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import wraps
 from pathlib import Path
 
 from .languages import LANGUAGES
@@ -117,10 +119,31 @@ def _now() -> str:
     return datetime.now().isoformat(sep=" ", timespec="seconds")
 
 
+def _locked(method):
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with self.lock:
+            return method(self, *args, **kwargs)
+
+    return locked
+
+
+def _thread_safe(cls):
+    """Let one thread at a time into each public method."""
+    for name, method in list(vars(cls).items()):
+        if callable(method) and not name.startswith("_"):
+            setattr(cls, name, _locked(method))
+    return cls
+
+
+@_thread_safe
 class Store:
+    """Safe to share between threads. Hold lock to make several calls one step."""
+
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._db = sqlite3.connect(path)
+        self.lock = threading.RLock()
+        self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.executescript(SCHEMA)
         self._add_missing_columns()
         self._add_vocabulary()
@@ -372,6 +395,15 @@ class Store:
             cursor.lastrowid, learning, fluent, topic, created_at, level, article
         )
 
+    def conversation(self, conversation_id: int) -> tuple[Conversation, int | None] | None:
+        """The conversation and the id of its profile. None if there is none."""
+        row = self._db.execute(
+            "SELECT id, learning, fluent, topic, created_at, level, article, title,"
+            " profile_id FROM conversations WHERE id = ?",
+            (conversation_id,),
+        ).fetchone()
+        return (Conversation(*row[:8]), row[8]) if row else None
+
     def save_title(self, conversation: Conversation, title: str) -> None:
         with self._db:
             self._db.execute(
@@ -530,6 +562,15 @@ class Store:
         with self._db:
             self._db.execute(
                 f"UPDATE vocabulary SET {column} = {column} + 1 WHERE id = ?", (word.id,)
+            )
+
+    def overrule_exercise(self, word_id: int) -> None:
+        """Count a failed exercise as correct after all."""
+        with self._db:
+            self._db.execute(
+                "UPDATE vocabulary SET failed = failed - 1, correct = correct + 1"
+                " WHERE id = ? AND failed > 0",
+                (word_id,),
             )
 
     def count_student_turns(self, profile_id: int, learning: str) -> int:

@@ -1,0 +1,2 @@
+# Files run in Linux containers, also when checked out on Windows.
+* text=auto eol=lf

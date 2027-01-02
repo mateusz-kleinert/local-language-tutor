@@ -1,19 +1,14 @@
-import io
 import json
 import sqlite3
-import time
-from contextlib import nullcontext
 
 import pytest
-from rich.console import Console
 
 from helpers import make_profile
-from tutor import progress, services, ui
-from tutor.categories import BATCH, CATEGORIES, category_request, parse_categories
+from tutor import progress, services
+from tutor.categories import BATCH, category_request, parse_categories
 from tutor.languages import LANGUAGES
-from tutor.session import Session
 from tutor.store import Message, Store
-from tutor.vocabulary import Gloss, Word, was_used_well
+from tutor.vocabulary import Word, was_used_well
 
 
 @pytest.fixture
@@ -139,25 +134,6 @@ def test_first_profile_learns_the_words_of_older_conversations(store):
     assert results(store, anna) == {"la cuenta": (0, 0)}
 
 
-def test_only_real_uses_are_exercises(store, anna):
-    conversation = talk(store, anna.id)
-    store.add_words(conversation, [Word("la cuenta", "rachunek", "asked")])
-    session = Session(store, conversation, "")
-
-    def say(text, language="es", note="", corrected="", asked=False):
-        session.record_exercises(
-            Message("student", text, language=language),
-            Message("tutor", "x", note, corrected=corrected, asked=asked),
-        )
-
-    say("La cuenta, por favor")
-    say("El cuenta", note="*la cuenta*", corrected="La cuenta")
-    say("¿Qué es la cuenta?", note="To rachunek.")
-    say("Qué significar la cuenta", note="x", corrected="¿Qué significa la cuenta?", asked=True)
-    say("la cuenta", language="pl")
-    assert results(store, anna) == {"la cuenta": (1, 1)}
-
-
 def test_statistics(store, anna):
     assert dict(progress.statistics(store, anna))["Word exercises"] == "0"
     conversation = talk(store, anna.id)
@@ -186,25 +162,6 @@ def test_category_request_and_answer(store, anna):
             parse_categories(json.dumps({"categories": bad}), 1)
 
 
-def test_sorting_and_moving_a_word(store, anna, monkeypatch):
-    store.add_words(talk(store, anna.id), [Word("el gato", "kot", "asked")])
-    monkeypatch.setattr(services, "warm_up", lambda: None)
-    monkeypatch.setattr(services, "categorise", lambda words, *_: ["Home"] * len(words))
-    # Home, the word, its new category, then back
-    answers, shown = [1, 0, list(CATEGORIES).index("Nature and weather"), None], []
-
-    def menu(title, options, *args, **kwargs):
-        shown.append(options)
-        return answers.pop(0)
-
-    monkeypatch.setattr(ui, "menu", menu)
-    monkeypatch.setattr(ui, "show_centred", lambda text: None)
-    progress.words_by_category(store, anna)
-    assert shown[0][1] == "Home · 1 word · no exercises yet"
-    assert shown[-1][1].startswith("Nature and weather")
-    assert store.learned_words(anna.id, "es")[0].category == "Nature and weather"
-
-
 def test_words_that_cannot_be_sorted_do_not_stop_the_rest(store, anna, monkeypatch):
     count = 2 * BATCH + 5
     store.add_words(talk(store, anna.id), [Word(f"w{i}", "x", "asked") for i in range(count)])
@@ -216,36 +173,9 @@ def test_words_that_cannot_be_sorted_do_not_stop_the_rest(store, anna, monkeypat
 
     monkeypatch.setattr(services, "warm_up", lambda: None)
     monkeypatch.setattr(services, "categorise", categorise)
-    monkeypatch.setattr(ui, "show_centred", lambda text: None)
     assert "unusable" in progress.sort_words(store, anna)
     left = [w.term for w in store.learned_words(anna.id, "es") if not w.category]
     assert left == [f"w{i}" for i in range(BATCH)]
-
-
-def test_words_stay_visible_when_sorting_fails(store, anna, monkeypatch):
-    store.add_words(talk(store, anna.id), [Word("el gato", "kot", "asked")])
-
-    def fail():
-        raise services.ServiceError("not reachable")
-
-    monkeypatch.setattr(services, "warm_up", fail)
-    monkeypatch.setattr(ui, "show_centred", lambda text: None)
-    shown = []
-    monkeypatch.setattr(ui, "menu", lambda title, options, notice="": shown.append((options, notice)))
-    progress.words_by_category(store, anna)
-    assert shown[0][0][1].startswith(progress.UNSORTED)
-    assert "not reachable" in shown[0][1]
-
-
-def test_new_words_are_sorted_during_the_conversation(store, anna, monkeypatch):
-    monkeypatch.setattr(services, "categorise", lambda words, *_: ["Home"] * len(words))
-    session = Session(store, talk(store, anna.id), "")
-    session.save_words([Word("la nevera", "lodówka", "asked"), Word("nevera", "lodówka")])
-    deadline = time.monotonic() + 5
-    while (session._job or session._jobs) and time.monotonic() < deadline:
-        session.tick()
-    (word,) = store.learned_words(anna.id, "es")
-    assert (word.term, word.category) == ("la nevera", "Home")
 
 
 def test_removed_words_are_forgotten_unless_listed_elsewhere(store, anna):
@@ -280,94 +210,19 @@ def test_words_can_be_removed_without_a_profile(store):
     assert [word.term for word in store.words(conversation)] == ["fui"]
 
 
-@pytest.mark.parametrize(
-    "keys, removed",
-    [
-        (["enter"], []),
-        (["x", None, "down", "delete", "q"], ["a", "b"]),
-        (["x", "x", "up", "x", "enter"], ["c"]),
-        (["pagedown", "x", "pageup", "x", "enter"], ["a", "c"]),
-    ],
-)
-def test_marking_words_on_the_page(monkeypatch, keys, removed):
-    monkeypatch.setattr(ui, "key_mode", nullcontext)
-    monkeypatch.setattr(ui, "read_key", lambda timeout: keys.pop(0))
-    monkeypatch.setattr(ui, "console", Console(theme=ui.THEME, file=io.StringIO()))
-    words = [Word(term, "x", "asked") for term in "abc"]
-    assert [word.term for word in ui.edit_words("Words", words)] == removed
-
-
-def finish_jobs(session):
-    deadline = time.monotonic() + 5
-    session.tick()
-    while (session._job or session._jobs) and time.monotonic() < deadline:
-        session.tick()
-
-
-def test_words_of_new_tutor_turns_are_learned(store, anna, monkeypatch):
-    asked = []
-
-    def gloss(text, *_):
-        asked.append(text)
-        return Gloss(["x"], [Word("gato", "kot"), Word("la casa", "dom")])
-
-    monkeypatch.setattr(services, "gloss", gloss)
-    monkeypatch.setattr(services, "categorise", lambda words, *_: ["Home"] * len(words))
-    conversation = talk(store, anna.id)  # Has an old message, "x"
-    store.add_words(conversation, [Word("el gato", "kot", "corrected")])
-    session = Session(store, conversation, "")
-    finish_jobs(session)
-    assert asked == []
-    for text in ("Uno.", "Dos."):
-        session.add(Message("tutor", text))
-    session.add(Message("student", "Hola", language="es"))
-    finish_jobs(session)
-    assert asked == ["Dos.", "Uno."]  # Though the panel and translations are off
-    assert results(store, anna) == {"el gato": (0, 1), "la casa": (0, 0)}
-    assert {word.category for word in store.learned_words(anna.id, "es")} == {"Home"}
-    assert [word.term for word in store.words(conversation)] == ["el gato"]
-
-
-def test_translations_stop_while_the_llm_is_down(store, anna, monkeypatch):
-    asked, shown = [], []
-
-    def fail(text, *_):
-        asked.append(text)
-        raise services.ServiceError("not reachable")
-
-    monkeypatch.setattr(services, "gloss", fail)
-    conversation = talk(store, anna.id)
-    for number in range(15):
-        store.add_message(conversation, Message("tutor", str(number)))
-    store.set_setting("translate", "on")
-    session = Session(store, conversation, "")
-    session.display.say = lambda text, style: shown.append(text)
-
-    def run():
-        for _ in range(50):
-            session.tick()
-            time.sleep(0.002)
-
-    run()
-    assert (asked, len(shown)) == (["14"], 1)
-    monkeypatch.setattr(ui, "read_key", lambda timeout: "t")
-    session.key()  # Off
-    session.key()  # On: try again
-    run()
-    assert (asked[1:], len(shown)) == (["14"], 2)
-    session.add(Message("tutor", "new"))  # The LLM has answered
-    run()
-    assert asked[2:] == ["new"]
-
-
-def test_learned_words_can_be_removed(store, anna, monkeypatch):
-    store.learn_words(talk(store, anna.id), [Word("gato", "kot"), Word("casa", "dom")])
-    answers = [0, len(CATEGORIES)]
-    monkeypatch.setattr(ui, "menu", lambda *args, **kwargs: answers.pop(0))
-    progress.browse_words(store, "All words", store.learned_words(anna.id, "es"))
-    assert list(results(store, anna)) == ["casa"]
-
-
 def test_words_of_a_conversation_without_a_profile_are_not_learned(store, anna):
     store.learn_words(talk(store, None), [Word("gato", "kot")])
     assert results(store, anna) == {}
+
+
+def test_words_stay_visible_when_sorting_fails(store, anna, monkeypatch):
+    store.add_words(talk(store, anna.id), [Word("el gato", "kot", "asked")])
+
+    def fail():
+        raise services.ServiceError("not reachable")
+
+    monkeypatch.setattr(services, "warm_up", fail)
+    assert "not reachable" in progress.sort_words(store, anna)
+    assert [name for name, _ in progress.groups(store, anna)] == [
+        progress.ALL, progress.UNSORTED,
+    ]

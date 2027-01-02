@@ -3,6 +3,25 @@
 # On native Linux, replace both with 'devices: [nvidia.com/gpu=all]'.
 
 services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: localhost/local-language-tutor-app:latest
+    container_name: local-language-tutor-app
+    environment:
+      LLM_MODEL: ${LLM_MODEL}
+    ports:
+      - "127.0.0.1:${APP_PORT}:8000"
+    volumes:
+      - data:/data
+    healthcheck:
+      test: python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
   speech:
     build:
       context: ./speech
@@ -12,8 +31,6 @@ services:
     environment:
       WHISPER_MODEL: ${WHISPER_MODEL}
       WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE}
-    ports:
-      - "127.0.0.1:${SPEECH_PORT}:8000"
     volumes:
       - speech-models:/models
       - /usr/lib/wsl:/usr/lib/wsl:ro
@@ -36,8 +53,6 @@ services:
       OLLAMA_HOST: 0.0.0.0:11434
       OLLAMA_KEEP_ALIVE: 30m
       OLLAMA_NUM_PARALLEL: "1"
-    ports:
-      - "127.0.0.1:${OLLAMA_PORT}:11434"
     volumes:
       - ollama-models:/root/.ollama
       - /usr/lib/wsl:/usr/lib/wsl:ro
@@ -52,7 +67,9 @@ services:
       start_period: 900s
 
 volumes:
-  # Fixed names, so renaming the project folder does not download the models again.
+  # Fixed names, so renaming the project folder keeps the history and the models.
+  data:
+    name: language-tutor_data
   speech-models:
     name: language-tutor_speech-models
   ollama-models:

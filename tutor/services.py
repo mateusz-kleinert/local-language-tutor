@@ -59,9 +59,9 @@ def _request(method: str, url: str, service: str, **kwargs) -> httpx.Response:
         raise ServiceError(f"The {service} service did not answer in time.") from error
     except httpx.TransportError as error:
         raise ServiceError(
-            f"The {service} service is not reachable. Start it with"
-            f" 'podman-compose up -d'. If it has just started, it may still be"
-            f" loading: see 'podman logs local-language-tutor-{service}'."
+            f"The {service} service is not reachable. In Podman Desktop, check that the"
+            f" container local-language-tutor-{service} is running. If it has just"
+            " started, it may still be loading: see its logs."
         ) from error
 
 
@@ -71,8 +71,8 @@ def check_ready() -> None:
     names = {model["name"] for model in tags.get("models") or []}
     if not {config.LLM_MODEL, f"{config.LLM_MODEL}:latest"} & names:
         raise ServiceError(
-            f"The model {config.LLM_MODEL} is still downloading. Follow it with"
-            " 'podman logs -f local-language-tutor-ollama'."
+            f"The model {config.LLM_MODEL} is still downloading. Follow it in the logs"
+            " of the container local-language-tutor-ollama in Podman Desktop."
         )
 
 
